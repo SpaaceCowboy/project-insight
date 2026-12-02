@@ -18,11 +18,11 @@ class ShowcaseTest {
     }
     /** Six 3 s clips, two to a caption, then the 4 s Worlds pages: each caption changes exactly on a clip boundary. */
     @Test fun cuesFallOnClipBoundaries() {
-        assertEquals(listOf(0L, 6_000L, 12_000L, 18_000L), showcaseCues.map { it.first })
+        assertEquals(listOf(0L, 5_000L, 10_000L, 15_000L), showcaseCues.map { it.first })
     }
     @Test fun theClipIsCountedFromThePosition() {
-        assertEquals(0, showcaseClip(-1)); assertEquals(0, showcaseClip(2_999)); assertEquals(1, showcaseClip(3_000))
-        assertEquals(5, showcaseClip(17_999)); assertEquals(6, showcaseClip(18_000)); assertEquals(6, showcaseClip(21_999))
+        assertEquals(0, showcaseClip(-1)); assertEquals(0, showcaseClip(2_499)); assertEquals(1, showcaseClip(2_500))
+        assertEquals(5, showcaseClip(14_999)); assertEquals(6, showcaseClip(15_000)); assertEquals(6, showcaseClip(18_999))
     }
     @Test fun thePriceIsShownInWholeAndMinorUnits() {
         assertEquals("2.99", priceText(OFFER_CENTS)); assertEquals("4.99", priceText(LIST_CENTS)); assertEquals("0.05", priceText(5)); assertEquals("10.00", priceText(1_000))

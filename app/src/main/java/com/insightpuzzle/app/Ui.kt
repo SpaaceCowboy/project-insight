@@ -280,7 +280,7 @@ fun sideFor(face: Color): Color {
 @Composable
 fun MenuButton(text: String, modifier: Modifier = Modifier, height: Dp = 48.dp, primary: Boolean = false, enabled: Boolean = true, fontSize: TextUnit = 14.sp, description: String? = null, subtitle: String? = null, cue: Cue? = Cue.PRESS,
                weight: FontWeight = FontWeight.SemiBold, raised: Boolean = true, depth: Dp = 3.dp, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(14.dp),
-               textColor: Color? = null, shrink: Boolean = true, shadowFades: Boolean = false, inset: Dp = 10.dp, footer: (@Composable BoxScope.() -> Unit)? = null, onClick: (() -> Unit)?) {
+               textColor: Color? = null, shrink: Boolean = true, shadowFades: Boolean = false, inset: Dp = 10.dp, footer: (@Composable BoxScope.() -> Unit)? = null, trailing: (@Composable BoxScope.() -> Unit)? = null, onClick: (() -> Unit)?) {
     val p = LocalPalette.current
     val feedback = LocalFeedback.current
     val soon = onClick == null
@@ -297,7 +297,8 @@ fun MenuButton(text: String, modifier: Modifier = Modifier, height: Dp = 48.dp, 
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Label(text, fontSize, color = textColor ?: if (primary) p.accentInk else p.ink, weight = weight, spacing = .05.em, align = TextAlign.Center)
+            // [trailing] is placed against the text's own box (its bottom end), not the key's edge.
+            Box { Label(text, fontSize, color = textColor ?: if (primary) p.accentInk else p.ink, weight = weight, spacing = .05.em, align = TextAlign.Center); trailing?.invoke(this) }
             val sub = subtitle ?: if (soon) "Coming soon" else null
             if (sub != null) Label(sub, 12.sp, Modifier.padding(top = 2.dp), color = if (primary) p.accentInk else p.muted, align = TextAlign.Center)
         }
