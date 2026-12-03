@@ -6,23 +6,24 @@ import org.junit.Test
 
 class ShowcaseTest {
     @Test fun captionsFollowTheClipsInOrder() {
-        assertEquals("Join community of puzzle designers", showcaseCaption(0))
+        assertEquals("Join the community of the puzzle designers", showcaseCaption(0))
         assertEquals("Share and follow", showcaseCaption(showcaseCues[1].first))
         assertEquals("Like and bookmark", showcaseCaption(showcaseCues[2].first))
         assertEquals("Endless puzzles", showcaseCaption(showcaseCues[3].first + 1))
-        assertEquals("Join community of puzzle designers", showcaseCaption(showcaseCues[1].first - 1))
+        assertEquals("Join the community of the puzzle designers", showcaseCaption(showcaseCues[1].first - 1))
+        assertTrue(showcaseCues.all { showcaseCaption(it.first) in Translations.keys })
     }
     @Test fun cuesStartAtZeroAndRise() {
         assertEquals(0L, showcaseCues.first().first)
         assertTrue(showcaseCues.zipWithNext().all { (a, b) -> a.first < b.first })
     }
-    /** Six 3 s clips, two to a caption, then the 4 s Worlds pages: each caption changes exactly on a clip boundary. */
+    /** Five 2.5 s clips, clip 6 cut to 82 frames on the Bookmarked tap, then clip 7 from frame 832: each caption changes exactly on a clip boundary. */
     @Test fun cuesFallOnClipBoundaries() {
-        assertEquals(listOf(0L, 5_000L, 10_000L, 15_000L), showcaseCues.map { it.first })
+        assertEquals(listOf(0L, 5_000L, 10_000L, 13_867L), showcaseCues.map { it.first })
     }
-    @Test fun theClipIsCountedFromThePosition() {
-        assertEquals(0, showcaseClip(-1)); assertEquals(0, showcaseClip(2_499)); assertEquals(1, showcaseClip(2_500))
-        assertEquals(5, showcaseClip(14_999)); assertEquals(6, showcaseClip(15_000)); assertEquals(6, showcaseClip(18_999))
+    @Test fun everyShowcaseVariantIsShipped() {
+        for (theme in listOf("dark", "light")) for (lite in listOf(false, true))
+            assertTrue("$theme lite=$lite", java.io.File("src/main/assets/" + showcaseUri(theme, lite).removePrefix("asset:///")).isFile)
     }
     @Test fun thePriceIsShownInWholeAndMinorUnits() {
         assertEquals("2.99", priceText(OFFER_CENTS)); assertEquals("4.99", priceText(LIST_CENTS)); assertEquals("0.05", priceText(5)); assertEquals("10.00", priceText(1_000))
@@ -34,7 +35,7 @@ class ShowcaseTest {
         for (route in listOf(Route.Game, Route.Win, Route.Create)) assertEquals(null, musicTrack(route))
     }
     @Test fun aPositionBeforeTheStartShowsTheFirstCaption() {
-        assertEquals("Join community of puzzle designers", showcaseCaption(-50))
+        assertEquals("Join the community of the puzzle designers", showcaseCaption(-50))
     }
     @Test fun theButtonSaysSignInComesFirst() {
         assertEquals("Log in and purchase", previewButtonLabel(signedIn = false))

@@ -49,7 +49,7 @@ object Translations {
         t("Log in and purchase", "Inicia sesión y compra", "Connectez-vous et achetez", "Accedi e acquista", "Anmelden und kaufen")
         t("One-time purchase", "Pago único", "Achat unique", "Acquisto una tantum", "Einmaliger Kauf")
         // The Worlds showcase captions.
-        t("Join community of puzzle designers", "Únete a la comunidad de creadores de puzles", "Rejoignez la communauté des créateurs de puzzles",
+        t("Join the community of the puzzle designers", "Únete a la comunidad de creadores de puzles", "Rejoignez la communauté des créateurs de puzzles",
             "Unisciti alla community di creatori di puzzle", "Werde Teil der Community der Rätselmacher")
         t("Share and follow", "Comparte y sigue", "Partagez et suivez", "Condividi e segui", "Teilen und folgen")
         t("Like and bookmark", "Dale me gusta y guarda", "Aimez et enregistrez", "Metti mi piace e salva", "Liken und merken")

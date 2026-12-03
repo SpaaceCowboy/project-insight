@@ -422,9 +422,9 @@ internal val homeInsets: WindowInsets
 
 /** Full-screen page. There is no on-screen title or Back button (system Back leaves); [title] is only announced to TalkBack. With [ime] off the keyboard simply covers the page instead of lifting it (a search field at the top, buttons at the bottom that must stay put). */
 @Composable
-fun Page(title: String, maxWidth: Dp = 640.dp, ime: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun Page(title: String, maxWidth: Dp = 640.dp, ime: Boolean = true, bottom: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize().windowInsetsPadding(if (ime) appInsets else homeInsets).semantics { paneTitle = tr(title) }, contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = maxWidth).fillMaxSize().padding(16.dp), content = content)
+        Column(Modifier.widthIn(max = maxWidth).fillMaxSize().padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottom), content = content)
     }
 }
 

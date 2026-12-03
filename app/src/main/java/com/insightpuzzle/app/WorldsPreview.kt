@@ -7,17 +7,13 @@ import android.view.ViewOutlineProvider
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -37,7 +33,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,17 +40,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +55,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -82,9 +74,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Where sign-in leads: the Worlds screen only for an account that owns Worlds, and no purchase for one that already does. */
 internal fun afterSignIn(destination: Route, owns: Boolean): Route = when {
@@ -102,36 +98,49 @@ internal const val LIST_CENTS = 499
 internal fun priceText(cents: Int): String = "${cents / 100}.${(cents % 100).toString().padStart(2, '0')}"
 
 /**
- * The showcase video: seven clips recorded on a phone and cut into one loop per theme (assets/showcase/worlds_dark.mp4 and worlds_light.mp4), 960 wide
- * at 60 fps (H.264 level 4.2, so a mid-range phone's decoder is never near its limit). Each clip is the whole screen without the status bar above it and the gesture handle below, so it sits in a phone-like frame.
- * The captions are not in the video: they are drawn over each screen's top (see [ShowcaseOverlay]), in the app's font and language.
+ * The showcase video: seven clips recorded on a phone and cut into one loop per theme (assets/showcase/worlds_dark.mp4 and worlds_light.mp4), 960x1952
+ * at 60 fps (H.264 level 4.2), with a 640x1296 copy of each (worlds_<theme>_lite.mp4, level 4.1) that [showcaseLite] picks for a phone whose hardware decoder
+ * is not rated for the full size at 60 fps. Each clip is the whole screen without the status bar above it and the gesture handle below, so it sits in a
+ * phone-like frame. The top of every frame (the recorded Options, Profile, Back and Logout controls and headings) is covered by a band baked into the
+ * video, so it changes on exactly the frame the clip does and dims with the sort sheet. The captions are not in the video: they are drawn over each
+ * screen's top (see [ShowcaseOverlay]), in the app's font and language.
  *
- * [showcaseCues]: where each caption starts, in ms from the loop's first frame. Every clip is 2.5 s (150 frames) except the last, 4 s; the loop is 19 s
- * (1140 frames) in both themes. Clips 1 and 2 (building a start grid, then Next into phase three), 3 and 4 (Follow on a profile, sorting the player
- * list by most popular puzzles and a period), 5 and 6 (a move, Like and Bookmark in a game, then your own profile: the level card, then Bookmarked), then 7 (swiping through Worlds pages).
+ * [showcaseCues]: where each caption starts, in ms from the loop's first frame. Clips 1-5 are 2.5 s (150 frames), clip 6 is 82 frames (cut on the
+ * Bookmarked tap), clip 7 is 4 s (240 frames, from frame 832 = 13 867 ms); the loop is 1072 frames in both themes. Clips 1 and 2 (building a start grid, then Next
+ * into phase three), 3 and 4 (Follow on a profile, sorting the player list by most popular puzzles and a period), 5 and 6 (a move, Like and Bookmark in a game,
+ * then your own profile: the level card, then Bookmarked), then 7 (swiping through Worlds pages).
  */
-internal val showcaseCues = listOf(0L to "designers", 5_000L to "share", 10_000L to "like", 15_000L to "endless")
-private val showcaseCaptions = mapOf("designers" to "Join community of puzzle designers", "share" to "Share and follow",
+internal val showcaseCues = listOf(0L to "designers", 5_000L to "share", 10_000L to "like", 13_867L to "endless")
+private val showcaseCaptions = mapOf("designers" to "Join the community of the puzzle designers", "share" to "Share and follow",
     "like" to "Like and bookmark", "endless" to "Endless puzzles")
-/** Length of each of the first six clips; the seventh runs on to the end of the loop. */
-private const val CLIP_MS = 2_500L
+/** The loop's size: the full encoding's, which [showcaseLite] is judged against. */
+private const val SHOWCASE_W = 960
+private const val SHOWCASE_H = 1952
 /** Width over height of the cut clips, so the frame holds its shape before the first frame arrives. */
-private const val SHOWCASE_RATIO = 960f / 1954f
+private const val SHOWCASE_RATIO = 960f / 1952f
 /** The recording phone's width in dp (1080 px at 450 dp/inch, 2.8125 px/dp): the frame shows that phone's screen at [frame width] / this scale. */
 private const val RECORDED_WIDTH_DP = 384f
 /** The phone frame: a ring in the keys' side colour around the screen, as the website's captures have. */
 private val RING = 5.dp
-/** The same small gap above the frame (under the Back chevron's point) and below it (above the price button). */
-private val PREVIEW_GAP = 9.dp
+/** The same gap above the frame (under the Back chevron's point) and below it (above the price button): 14 dp, 0.08 cm more than before. */
+private val PREVIEW_GAP = 14.dp
 /** Where the Back chevron's point ends in its 48dp key: the 20dp icon sits 14dp in, its point is 16/24 of the way down, plus half the line's width. */
 private val CHEVRON_POINT = 28.dp
+
+/** The asset for a theme ("dark"/"light"): the 960-wide loop, or its 640-wide copy for phones whose hardware decoder is not rated for 960x1952 at 60 fps. */
+internal fun showcaseUri(theme: String, lite: Boolean) = "asset:///showcase/worlds_$theme${if (lite) "_lite" else ""}.mp4"
+
+/** No hardware H.264 decoder covers the full loop at 60 fps (performance points on API 29+, declared limits below): such a decoder showed green blocks and torn frames under load. Cached; first read off the main thread. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal val showcaseLite: Boolean by lazy {
+    val decoders = try { MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) } catch (e: MediaCodecUtil.DecoderQueryException) { emptyList() }
+    decoders.none { it.hardwareAccelerated && it.isVideoSizeAndRateSupportedV21(SHOWCASE_W, SHOWCASE_H, 60.0) }
+        .also { android.util.Log.i("WorldsPreview", "showcase ${if (it) "640" else "960"} wide") }
+}
 
 /** The English caption showing at [positionMs] into the loop. */
 internal fun showcaseCaption(positionMs: Long): String =
     showcaseCaptions.getValue(showcaseCues.last { it.first <= positionMs.coerceAtLeast(0) }.second)
-
-/** Which clip (0..6) [positionMs] into the loop is in. */
-internal fun showcaseClip(positionMs: Long): Int = (positionMs.coerceAtLeast(0) / CLIP_MS).toInt().coerceAtMost(6)
 
 /**
  * A phone's rounded outline, as the website draws its captures: corners 12.5 % of the frame's width. [inset] is how far this shape sits inside the
@@ -154,7 +163,6 @@ fun WorldsPreviewScreen(m: GameModel) {
     val player = remember { ExoPlayer.Builder(context).build().apply { volume = 0f; repeatMode = Player.REPEAT_MODE_ALL } }
     var ratio by remember { mutableFloatStateOf(SHOWCASE_RATIO) }
     var caption by remember { mutableStateOf(showcaseCaption(0)) }
-    var clip by remember { mutableIntStateOf(0) }
     // The first frame is out: the video fades in and the caption starts, so a slow start is a fade and never a pop.
     var shown by remember { mutableStateOf(false) }
     val theme = if (p.dark) "dark" else "light"
@@ -167,7 +175,8 @@ fun WorldsPreviewScreen(m: GameModel) {
         onDispose { player.removeListener(listener); player.release() }
     }
     LaunchedEffect(theme) {
-        player.setMediaItem(MediaItem.fromUri("asset:///showcase/worlds_$theme.mp4"))
+        val lite = withContext(Dispatchers.Default) { showcaseLite }
+        player.setMediaItem(MediaItem.fromUri(showcaseUri(theme, lite)))
         player.prepare(); player.playWhenReady = true
     }
     // Paused while the app is in the background.
@@ -179,16 +188,16 @@ fun WorldsPreviewScreen(m: GameModel) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    // The caption and the top mask change on the frame the clip does: checked every frame, and cut, never faded.
+    // The caption changes on the frame the clip does: checked every frame, and cut, never faded.
     LaunchedEffect(player) {
         while (true) withFrameNanos {
             val at = player.currentPosition
-            caption = showcaseCaption(at); clip = showcaseClip(at)
+            caption = showcaseCaption(at)
             if (at > 0) shown = true
         }
     }
 
-    Page("Worlds", 560.dp) {
+    Page("Worlds", 560.dp, bottom = 8.dp) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             // The frame takes the largest size the space holds at the video's shape: no fillMaxWidth, so a short screen narrows it instead of squashing it.
             // It starts just under the chevron's point, not under its whole 48dp key: the key is drawn after it, so it still wins its own touches.
@@ -197,7 +206,7 @@ fun WorldsPreviewScreen(m: GameModel) {
                 Box(Modifier.shadow(16.dp, frame, clip = false, ambientColor = p.shadow, spotColor = p.shadow).background(p.side, frame)
                     .border(1.dp, p.line, frame).padding(RING).aspectRatio(ratio).clip(screen).background(backdrop(p.dark).first())) {
                     ShowcaseVideo(player, Modifier.fillMaxSize(), shown)
-                    ShowcaseOverlay(caption, clip, shown)
+                    ShowcaseOverlay(caption, shown)
                 }
             }
             Box(Modifier.fillMaxWidth().height(48.dp).align(Alignment.TopCenter), contentAlignment = Alignment.Center) { BackChevron(m) }
@@ -215,7 +224,7 @@ private fun PurchaseKey(signedIn: Boolean, onClick: () -> Unit) {
     val offer = priceText(OFFER_CENTS)
     val was = remember { buildAnnotatedString { withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(priceText(LIST_CENTS)) } } }
     // Said aloud as what the key does, then its price (already in the app's language, which tr() leaves as it is).
-    MenuButton(offer, primary = true, fontSize = 20.sp, weight = FontWeight.Bold, description = "${tr(previewButtonLabel(signedIn))}, $offer",
+    MenuButton(offer, height = 52.dp, primary = true, fontSize = 20.sp, weight = FontWeight.Bold, description = "${tr(previewButtonLabel(signedIn))}, $offer",
         // Zero width, so it hangs off the end of the offer's own box (3 dp clear of it) and the offer stays centred on the key.
         trailing = {
             Label(was, 10.sp, Modifier.align(Alignment.BottomEnd).layout { measurable, constraints ->
@@ -254,17 +263,13 @@ internal fun ShowcaseWarmup() {
     val theme = if (LocalPalette.current.dark) "dark" else "light"
     val player = remember { ExoPlayer.Builder(context).build().apply { volume = 0f } }
     DisposableEffect(player) { onDispose { player.release() } }
-    LaunchedEffect(theme) { player.setMediaItem(MediaItem.fromUri("asset:///showcase/worlds_$theme.mp4")); player.prepare(); player.playWhenReady = true }
+    LaunchedEffect(theme) {
+        val lite = withContext(Dispatchers.Default) { showcaseLite }
+        player.setMediaItem(MediaItem.fromUri(showcaseUri(theme, lite))); player.prepare(); player.playWhenReady = true
+    }
     Box(Modifier.size(16.dp).graphicsLayer { alpha = .01f }.clearAndSetSemantics { }) { ShowcaseVideo(player, Modifier.fillMaxSize()) }
 }
 
-/**
- * How far down the recorded screen (in its dp) each clip's mask reaches across the whole width. The mask is the app's own backdrop over the recorded
- * screen's top, so the caption reads on a clean ground and the clips show none of their own top controls (Options, Profile, Back, Logout) or headings.
- * Each reach stops short of what its clip shows below: the start/target heading (clips 1 and 2) has the tiles 115 dp down; a profile card starts 78 dp
- * down and the second icon row of the player and Worlds lists, and of the game (Like, creator "Isabella 5", Bookmark), 72 dp down.
- */
-private val masks = listOf(96f, 96f, 68f, 68f, 68f, 68f, 68f)
 /** The recorded row the caption is centred in, from the top of the screen: its centre is 44 dp down (the top icon row's own centre is 40), well above where the clips' second row starts (72). */
 private const val CAPTION_ROW_DP = 88f
 /** A caption leaves in this long, then the next fades in over [CAPTION_IN_MS] after [CAPTION_OUT_MS], so two captions are never on top of each other. */
@@ -272,39 +277,31 @@ private const val CAPTION_OUT_MS = 120
 private const val CAPTION_IN_MS = 350
 
 /**
- * Over the video: the top mask, then the caption in the app's font, the colour of the screen's own text. A caption fades out quickly, and the next one
- * fades in while rising 8 dp (the text keeps its size: scaling it makes it shimmer), then the whole row floats very slowly. Every caption is the same size,
- * and none of it moves under reduced motion.
+ * Over the video (whose own top is already covered by the band baked into it): the caption in the app's font, the colour of the screen's own text. A
+ * caption fades out quickly, and the next one fades in while rising 8 dp (the text keeps its size: scaling it makes it shimmer); it never floats, and
+ * none of it moves under reduced motion. Every caption is the same size, and its first line sits on the row's centre whether it has one line or two.
  */
 @Composable
-private fun ShowcaseOverlay(caption: String, clip: Int, shown: Boolean) {
+private fun ShowcaseOverlay(caption: String, shown: Boolean) {
     val p = LocalPalette.current
     val reduce = LocalReduceMotion.current
-    val colors = backdrop(p.dark)
     val rise = with(LocalDensity.current) { 8.dp.roundToPx() }
-    val float = if (reduce) null else rememberInfiniteTransition(label = "caption").animateFloat(-1f, 1f,
-        infiniteRepeatable(tween(5_000, easing = EaseInOutSine), RepeatMode.Reverse), label = "float")
+    val style = remember(p.ink) { TextStyle(color = p.ink, fontFamily = MonoFamily, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, textAlign = TextAlign.Center, lineHeight = 1.2.em) }
+    val measurer = rememberTextMeasurer()
+    val oneLine = remember(measurer, style) { measurer.measure("A", style).size.height }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val scale = maxWidth.value / RECORDED_WIDTH_DP
-        val mask = masks[clip.coerceIn(masks.indices)]
-        Box(Modifier.fillMaxSize().drawWithCache {
-            // The recorded screens are drawn with this same diagonal gradient across their whole size.
-            val brush = Brush.linearGradient(colors, Offset.Zero, Offset(size.width, size.height))
-            val band = mask * scale * density
-            onDrawBehind { clipRect(0f, 0f, size.width, band) { drawDithered(brush) } }
-        })
         // Nothing until the first frame is out, so the first caption comes in like every other one.
-        // The row is a Box that centres the AnimatedContent: AnimatedContent given the row's height itself pins its text to the row's top, whatever the height.
-        Box(Modifier.fillMaxWidth().height((CAPTION_ROW_DP * scale).dp).graphicsLayer { translationY = (float?.value ?: 0f) * 2.dp.toPx() }, contentAlignment = Alignment.Center) {
+        // The caption hangs from the top, a half line above the row's centre, so its first line is centred there however many lines follow.
+        val top = with(LocalDensity.current) { ((CAPTION_ROW_DP * scale / 2).dp.toPx() - oneLine / 2f).coerceAtLeast(0f).toDp() }
+        Box(Modifier.fillMaxWidth().padding(top = top), contentAlignment = Alignment.TopCenter) {
             AnimatedContent(if (shown) caption else "",
                 transitionSpec = {
-                    if (reduce) EnterTransition.None togetherWith ExitTransition.None
-                    else (fadeIn(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) + slideInVertically(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) { rise }) togetherWith
-                        fadeOut(tween(CAPTION_OUT_MS))
-                }, contentAlignment = Alignment.Center, label = "caption text") { text ->
-                if (text.isNotEmpty()) BasicText(tr(text), Modifier.padding(horizontal = 16.dp).semantics { heading() },
-                    style = TextStyle(color = p.ink, fontFamily = MonoFamily, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, textAlign = TextAlign.Center, lineHeight = 1.2.em),
-                    maxLines = 3)
+                    if (reduce) (EnterTransition.None togetherWith ExitTransition.None) using SizeTransform(clip = false)
+                    else ((fadeIn(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) + slideInVertically(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) { rise }) togetherWith
+                        fadeOut(tween(CAPTION_OUT_MS))) using SizeTransform(clip = false)
+                }, contentAlignment = Alignment.TopCenter, label = "caption text") { text ->
+                if (text.isNotEmpty()) BasicText(tr(text), Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = style, maxLines = 3)
             }
         }
     }
