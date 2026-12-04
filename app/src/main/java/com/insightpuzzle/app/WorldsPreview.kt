@@ -1,5 +1,6 @@
 package com.insightpuzzle.app
 
+import android.content.Context
 import android.graphics.Outline as ViewOutline
 import android.view.TextureView
 import android.view.View
@@ -36,7 +37,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,9 +77,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Where sign-in leads: the Worlds screen only for an account that owns Worlds, and no purchase for one that already does. */
@@ -100,7 +103,7 @@ internal fun priceText(cents: Int): String = "${cents / 100}.${(cents % 100).toS
 /**
  * The showcase video: seven clips recorded on a phone and cut into one loop per theme (assets/showcase/worlds_dark.mp4 and worlds_light.mp4), 960x1952
  * at 60 fps (H.264 level 4.2), with a 640x1296 copy of each (worlds_<theme>_lite.mp4, level 4.1) that [showcaseLite] picks for a phone whose hardware decoder
- * is not rated for the full size at 60 fps. Each clip is the whole screen without the status bar above it and the gesture handle below, so it sits in a
+ * is not rated for the full size at 60 fps, or whose screen is narrow. Each clip is the whole screen without the status bar above it and the gesture handle below, so it sits in a
  * phone-like frame. The top of every frame (the recorded Options, Profile, Back and Logout controls and headings) is covered by a band baked into the
  * video, so it changes on exactly the frame the clip does and dims with the sort sheet. The captions are not in the video: they are drawn over each
  * screen's top (see [ShowcaseOverlay]), in the app's font and language.
@@ -111,9 +114,9 @@ internal fun priceText(cents: Int): String = "${cents / 100}.${(cents % 100).toS
  * then your own profile: the level card, then Bookmarked), then 7 (swiping through Worlds pages).
  */
 internal val showcaseCues = listOf(0L to "designers", 5_000L to "share", 10_000L to "like", 13_867L to "endless")
-private val showcaseCaptions = mapOf("designers" to "Join the community of the puzzle designers", "share" to "Share and follow",
+private val showcaseCaptions = mapOf("designers" to "Join the community of\npuzzle designers", "share" to "Share and follow",
     "like" to "Like and bookmark", "endless" to "Endless puzzles")
-/** The loop's size: the full encoding's, which [showcaseLite] is judged against. */
+/** The loop's size: the full encoding's, which the decoder's rating is judged against. */
 private const val SHOWCASE_W = 960
 private const val SHOWCASE_H = 1952
 /** Width over height of the cut clips, so the frame holds its shape before the first frame arrives. */
@@ -127,20 +130,59 @@ private val PREVIEW_GAP = 14.dp
 /** Where the Back chevron's point ends in its 48dp key: the 20dp icon sits 14dp in, its point is 16/24 of the way down, plus half the line's width. */
 private val CHEVRON_POINT = 28.dp
 
-/** The asset for a theme ("dark"/"light"): the 960-wide loop, or its 640-wide copy for phones whose hardware decoder is not rated for 960x1952 at 60 fps. */
+/** The asset for a theme ("dark"/"light"): the 960-wide loop, or its 640-wide copy for a phone whose hardware decoder is not rated for 960x1952 at 60 fps or whose screen is narrow. */
 internal fun showcaseUri(theme: String, lite: Boolean) = "asset:///showcase/worlds_$theme${if (lite) "_lite" else ""}.mp4"
 
-/** No hardware H.264 decoder covers the full loop at 60 fps (performance points on API 29+, declared limits below): such a decoder showed green blocks and torn frames under load. Cached; first read off the main thread. */
+/** A hardware H.264 decoder is rated for the full loop at 60 fps (performance points on API 29+, declared limits below). Cached; first read off the main thread. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal val showcaseLite: Boolean by lazy {
+private val decoderRatedForFull: Boolean by lazy {
     val decoders = try { MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H264, false, false) } catch (e: MediaCodecUtil.DecoderQueryException) { emptyList() }
-    decoders.none { it.hardwareAccelerated && it.isVideoSizeAndRateSupportedV21(SHOWCASE_W, SHOWCASE_H, 60.0) }
-        .also { android.util.Log.i("WorldsPreview", "showcase ${if (it) "640" else "960"} wide") }
+    decoders.any { it.hardwareAccelerated && it.isVideoSizeAndRateSupportedV21(SHOWCASE_W, SHOWCASE_H, 60.0) }
 }
 
-/** The English caption showing at [positionMs] into the loop. */
-internal fun showcaseCaption(positionMs: Long): String =
-    showcaseCaptions.getValue(showcaseCues.last { it.first <= positionMs.coerceAtLeast(0) }.second)
+/** A phone whose screen is this narrow or narrower (px, short side) shows the frame at ≤ 640 px: the 640 copy has every pixel it needs, at half the decoder's work. */
+internal const val SHOWCASE_LITE_MAX_SCREEN_PX = 800
+internal fun liteFor(shortSidePx: Int, decoderRated: Boolean) = !decoderRated || shortSidePx <= SHOWCASE_LITE_MAX_SCREEN_PX
+
+/** Whether to play the 640 copy: the decoder is not rated for the full loop (such a decoder showed green blocks and torn frames under load), or the screen is narrow. First call off the main thread. */
+internal fun showcaseLite(context: Context): Boolean {
+    val dm = context.resources.displayMetrics
+    return liteFor(minOf(dm.widthPixels, dm.heightPixels), decoderRatedForFull)
+        .also { android.util.Log.i("WorldsPreview", "showcase ${if (it) "640" else "960"} wide (screen ${dm.widthPixels}x${dm.heightPixels}, decoder rated $decoderRatedForFull)") }
+}
+
+/** The loop's length: 1072 frames at 60 fps = 17 866.67 ms. */
+internal const val SHOWCASE_LOOP_MS = 17_867L
+/** The caption is chosen this far ahead of the picture: the old one has fully faded (CAPTION_OUT_MS) 180 ms before the clip changes, which leaves room for a busy main thread (a slow phone woke the caption timer ~200 ms late); the new one starts fading in exactly at the cut. Zero under reduced motion (a cut on the clip's own frame). */
+internal const val CAPTION_LEAD_MS = 300L
+
+/** The English caption showing at [positionMs] (+ [aheadMs]) into the loop. */
+internal fun showcaseCaption(positionMs: Long, aheadMs: Long = 0): String {
+    val at = (positionMs.coerceAtLeast(0) + aheadMs) % SHOWCASE_LOOP_MS
+    return showcaseCaptions.getValue(showcaseCues.last { it.first <= at }.second)
+}
+
+/** Milliseconds until [showcaseCaption] (same arguments) next changes; the loop's end counts as a change (the wrap back to the first caption). */
+internal fun showcaseCaptionIn(positionMs: Long, aheadMs: Long = 0): Long {
+    val at = (positionMs.coerceAtLeast(0) + aheadMs) % SHOWCASE_LOOP_MS
+    return (showcaseCues.firstOrNull { it.first > at }?.first ?: SHOWCASE_LOOP_MS) - at
+}
+
+/** One silent player for the preview (looping) and the warm-up (not): input buffers are queued to the codec off the playback thread (default only on API 31+), which is ExoPlayer's fix for dropped frames on low-end phones. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun newShowcasePlayer(context: Context, loop: Boolean): ExoPlayer =
+    ExoPlayer.Builder(context, DefaultRenderersFactory(context).forceEnableMediaCodecAsynchronousQueueing()).build().apply {
+        volume = 0f
+        if (loop) repeatMode = Player.REPEAT_MODE_ALL
+        addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                android.util.Log.i("WorldsPreview", "decoder $decoderName")
+            }
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                android.util.Log.w("WorldsPreview", "dropped $droppedFrames frames in $elapsedMs ms")
+            }
+        })
+    }
 
 /**
  * A phone's rounded outline, as the website draws its captures: corners 12.5 % of the frame's width. [inset] is how far this shape sits inside the
@@ -160,9 +202,11 @@ fun WorldsPreviewScreen(m: GameModel) {
     val p = LocalPalette.current
     val context = LocalContext.current
     // Silent and looping; it never asks for audio focus, so the game's own sound carries on.
-    val player = remember { ExoPlayer.Builder(context).build().apply { volume = 0f; repeatMode = Player.REPEAT_MODE_ALL } }
+    val player = remember { newShowcasePlayer(context, loop = true) }
     var ratio by remember { mutableFloatStateOf(SHOWCASE_RATIO) }
     var caption by remember { mutableStateOf(showcaseCaption(0)) }
+    val reduce = LocalReduceMotion.current
+    val ahead = if (reduce) 0L else CAPTION_LEAD_MS
     // The first frame is out: the video fades in and the caption starts, so a slow start is a fade and never a pop.
     var shown by remember { mutableStateOf(false) }
     val theme = if (p.dark) "dark" else "light"
@@ -175,7 +219,7 @@ fun WorldsPreviewScreen(m: GameModel) {
         onDispose { player.removeListener(listener); player.release() }
     }
     LaunchedEffect(theme) {
-        val lite = withContext(Dispatchers.Default) { showcaseLite }
+        val lite = withContext(Dispatchers.Default) { showcaseLite(context) }
         player.setMediaItem(MediaItem.fromUri(showcaseUri(theme, lite)))
         player.prepare(); player.playWhenReady = true
     }
@@ -188,12 +232,13 @@ fun WorldsPreviewScreen(m: GameModel) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    // The caption changes on the frame the clip does: checked every frame, and cut, never faded.
-    LaunchedEffect(player) {
-        while (true) withFrameNanos {
+    // The caption is chosen CAPTION_LEAD_MS ahead of the picture so it is gone when the clip changes; woken only when it is due to change (at most every 100 ms to follow pauses and the loop's wrap).
+    LaunchedEffect(player, ahead) {
+        while (true) {
             val at = player.currentPosition
-            caption = showcaseCaption(at)
+            caption = showcaseCaption(at, ahead)
             if (at > 0) shown = true
+            delay(showcaseCaptionIn(at, ahead).coerceIn(4L, 100L))
         }
     }
 
@@ -261,10 +306,10 @@ private fun ShowcaseVideo(player: ExoPlayer, modifier: Modifier, shown: Boolean 
 internal fun ShowcaseWarmup() {
     val context = LocalContext.current
     val theme = if (LocalPalette.current.dark) "dark" else "light"
-    val player = remember { ExoPlayer.Builder(context).build().apply { volume = 0f } }
+    val player = remember { newShowcasePlayer(context, loop = false) }
     DisposableEffect(player) { onDispose { player.release() } }
     LaunchedEffect(theme) {
-        val lite = withContext(Dispatchers.Default) { showcaseLite }
+        val lite = withContext(Dispatchers.Default) { showcaseLite(context) }
         player.setMediaItem(MediaItem.fromUri(showcaseUri(theme, lite))); player.prepare(); player.playWhenReady = true
     }
     Box(Modifier.size(16.dp).graphicsLayer { alpha = .01f }.clearAndSetSemantics { }) { ShowcaseVideo(player, Modifier.fillMaxSize()) }
@@ -272,7 +317,7 @@ internal fun ShowcaseWarmup() {
 
 /** The recorded row the caption is centred in, from the top of the screen: its centre is 44 dp down (the top icon row's own centre is 40), well above where the clips' second row starts (72). */
 private const val CAPTION_ROW_DP = 88f
-/** A caption leaves in this long, then the next fades in over [CAPTION_IN_MS] after [CAPTION_OUT_MS], so two captions are never on top of each other. */
+/** A caption fades out in this long, [CAPTION_LEAD_MS] before the clip changes; the next fades in over [CAPTION_IN_MS] starting at the cut. */
 private const val CAPTION_OUT_MS = 120
 private const val CAPTION_IN_MS = 350
 
@@ -298,7 +343,7 @@ private fun ShowcaseOverlay(caption: String, shown: Boolean) {
             AnimatedContent(if (shown) caption else "",
                 transitionSpec = {
                     if (reduce) (EnterTransition.None togetherWith ExitTransition.None) using SizeTransform(clip = false)
-                    else ((fadeIn(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) + slideInVertically(tween(CAPTION_IN_MS, CAPTION_OUT_MS, FastOutSlowInEasing)) { rise }) togetherWith
+                    else ((fadeIn(tween(CAPTION_IN_MS, CAPTION_LEAD_MS.toInt(), FastOutSlowInEasing)) + slideInVertically(tween(CAPTION_IN_MS, CAPTION_LEAD_MS.toInt(), FastOutSlowInEasing)) { rise }) togetherWith
                         fadeOut(tween(CAPTION_OUT_MS))) using SizeTransform(clip = false)
                 }, contentAlignment = Alignment.TopCenter, label = "caption text") { text ->
                 if (text.isNotEmpty()) BasicText(tr(text), Modifier.padding(horizontal = 16.dp).semantics { heading() }, style = style, maxLines = 3)

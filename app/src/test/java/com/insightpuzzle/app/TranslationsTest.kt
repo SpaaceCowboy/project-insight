@@ -26,7 +26,7 @@ class TranslationsTest {
         for (file in sources) {
             val text = file.readText()
             for (pattern in patterns) for (match in pattern.findAll(text)) {
-                val key = match.groupValues[1]
+                val key = match.groupValues[1].replace("\\n", "\n")
                 if ('$' in key || !Regex("[A-Za-z]{2}").containsMatchIn(key) || key in untranslated) continue
                 if (key !in Translations.keys) missing += "${file.name}: $key"
             }

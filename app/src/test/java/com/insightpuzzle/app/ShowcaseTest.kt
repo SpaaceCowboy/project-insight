@@ -6,11 +6,11 @@ import org.junit.Test
 
 class ShowcaseTest {
     @Test fun captionsFollowTheClipsInOrder() {
-        assertEquals("Join the community of the puzzle designers", showcaseCaption(0))
+        assertEquals("Join the community of\npuzzle designers", showcaseCaption(0))
         assertEquals("Share and follow", showcaseCaption(showcaseCues[1].first))
         assertEquals("Like and bookmark", showcaseCaption(showcaseCues[2].first))
         assertEquals("Endless puzzles", showcaseCaption(showcaseCues[3].first + 1))
-        assertEquals("Join the community of the puzzle designers", showcaseCaption(showcaseCues[1].first - 1))
+        assertEquals("Join the community of\npuzzle designers", showcaseCaption(showcaseCues[1].first - 1))
         assertTrue(showcaseCues.all { showcaseCaption(it.first) in Translations.keys })
     }
     @Test fun cuesStartAtZeroAndRise() {
@@ -35,7 +35,24 @@ class ShowcaseTest {
         for (route in listOf(Route.Game, Route.Win, Route.Create)) assertEquals(null, musicTrack(route))
     }
     @Test fun aPositionBeforeTheStartShowsTheFirstCaption() {
-        assertEquals("Join the community of the puzzle designers", showcaseCaption(-50))
+        assertEquals("Join the community of\npuzzle designers", showcaseCaption(-50))
+    }
+    @Test fun captionLeavesBeforeTheCutAndNeverLingers() {
+        val first = "Join the community of\npuzzle designers"
+        assertEquals(first, showcaseCaption(5_000 - CAPTION_LEAD_MS - 1, CAPTION_LEAD_MS))
+        assertEquals("Share and follow", showcaseCaption(5_000 - CAPTION_LEAD_MS, CAPTION_LEAD_MS))
+        assertEquals(first, showcaseCaption(0, CAPTION_LEAD_MS))
+        assertEquals(first, showcaseCaption(SHOWCASE_LOOP_MS - CAPTION_LEAD_MS, CAPTION_LEAD_MS))
+        assertEquals("Endless puzzles", showcaseCaption(SHOWCASE_LOOP_MS - CAPTION_LEAD_MS - 1, CAPTION_LEAD_MS))
+    }
+    @Test fun captionTimerWakesAtTheNextChange() {
+        assertEquals(4_800L, showcaseCaptionIn(0, 200))
+        assertEquals(5_000L, showcaseCaptionIn(4_800, 200))
+        assertEquals(4_850L, showcaseCaptionIn(SHOWCASE_LOOP_MS - 50, 200))
+    }
+    @Test fun narrowScreensGetTheSmallCopy() {
+        assertTrue(liteFor(720, true)); assertTrue(liteFor(800, true))
+        assertTrue(!liteFor(1080, true)); assertTrue(liteFor(1080, false))
     }
     @Test fun theButtonSaysSignInComesFirst() {
         assertEquals("Log in and purchase", previewButtonLabel(signedIn = false))
